@@ -58,16 +58,42 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # A sorted list of follower logins, so `git log -p profile/followers.txt`
+      # shows who followed and who left. The day's changes also go into the
+      # commit message. A lost follower may also be a deleted or suspended
+      # account. On an API error the previous list is kept.
+      - name: Snapshot followers
+        id: followers
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          new="$RUNNER_TEMP/followers.txt"
+          gh api --paginate "users/FridrichMethod/followers?per_page=100" --jq '.[].login' | LC_ALL=C sort > "$new"
+          if [ -f profile/followers.txt ]; then
+            {
+              LC_ALL=C comm -13 profile/followers.txt "$new" | sed 's/^/New follower: /'
+              LC_ALL=C comm -23 profile/followers.txt "$new" | sed 's/^/Lost follower: /'
+            } > "$RUNNER_TEMP/followers-changes.txt"
+          fi
+          mv "$new" profile/followers.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Commit cards
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add profile/*.svg
-          git commit -m "Update README cards" || exit 0
+          git add profile/
+          msg="Update README cards"
+          if [ -s "$RUNNER_TEMP/followers-changes.txt" ]; then
+            msg="$msg"$'\n\n'"$(cat "$RUNNER_TEMP/followers-changes.txt")"
+          fi
+          git commit -m "$msg" || exit 0
           git push
 
-      - name: Fail if any card could not be generated
-        if: steps.stats.outcome == 'failure' || steps.top_langs.outcome == 'failure' || steps.activity.outcome == 'failure'
+      - name: Fail if any card or the followers snapshot could not be generated
+        if: steps.stats.outcome == 'failure' || steps.top_langs.outcome == 'failure' || steps.activity.outcome == 'failure' || steps.followers.outcome == 'failure'
         run: |
-          echo "::error::Card generation failed (stats=${{ steps.stats.outcome }}, top-langs=${{ steps.top_langs.outcome }}, activity=${{ steps.activity.outcome }}). The previous SVGs were kept."
+          echo "::error::Generation failed (stats=${{ steps.stats.outcome }}, top-langs=${{ steps.top_langs.outcome }}, activity=${{ steps.activity.outcome }}, followers=${{ steps.followers.outcome }}). The previous files were kept."
           exit 1
